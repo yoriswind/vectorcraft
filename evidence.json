@@ -1,0 +1,276 @@
+{
+  "product_head": "2c0d0b9b2d3ac4b021c2f11f93ffd32646cfc143",
+  "baseline": "upstream 0e410194 plus prerequisite 7094 at 5700b905",
+  "viewport": [
+    1000,
+    700
+  ],
+  "graphics": "Windows DX12 / Microsoft Basic Render Driver (CPU)",
+  "input": "Actual egui key events, offscreen; no OS input",
+  "visual_inspection": "All four captured PNGs inspected",
+  "accessibility_scope": "Actual AccessKit frame trees; focused Type multiline input retained. No screen-reader announcement claim.",
+  "captures": [
+    {
+      "image": "before-boundary1-on.png",
+      "image_sha256": "199366b2a18f3a70beb78dab022b06f122bebe7d407fbbb0e3bf533972a9c522",
+      "accesskit": "before-boundary1-on.ax.txt",
+      "accesskit_sha256": "15f82b1a43bcebd88e52122558436e488722a21a2f42ce7275b157f75f1f0990",
+      "focused_node": "role: MultilineTextInput,\n                actions: [\n                    Focus,\n                ],\n                label: \"Type\",\n                bounds: Rect { origin: (301.4375, 291.15625), size: 2.0W×87.03125H },",
+      "anchor_utf8_byte": 1,
+      "caret_utf8_byte": 1,
+      "font": {
+        "family": "Noto Sans Hebrew",
+        "missing": false,
+        "missingGlyphs": 0,
+        "objects": 1,
+        "resolved": {
+          "family": "Noto Sans Hebrew",
+          "style": "Regular"
+        },
+        "runs": 1,
+        "status": "exact",
+        "style": "Regular"
+      }
+    },
+    {
+      "image": "after-boundary1-on.png",
+      "image_sha256": "29742e1c2f9ccde9e2d437d27c97c8ff703eb12007e6e6c265c71d71eaba25e9",
+      "accesskit": "after-boundary1-on.ax.txt",
+      "accesskit_sha256": "3c492d08001c03421303db309c87b7d1c5391aa95fc873ae0e82866cd7e58d15",
+      "focused_node": "role: MultilineTextInput,\n                actions: [\n                    Focus,\n                ],\n                label: \"Type\",\n                bounds: Rect { origin: (301.4375, 291.15625), size: 2.0W×87.03125H },",
+      "anchor_utf8_byte": 1,
+      "caret_utf8_byte": 1,
+      "font": {
+        "family": "Noto Sans Hebrew",
+        "missing": false,
+        "missingGlyphs": 0,
+        "objects": 1,
+        "resolved": {
+          "family": "Noto Sans Hebrew",
+          "style": "Regular"
+        },
+        "runs": 1,
+        "status": "exact",
+        "style": "Regular"
+      }
+    },
+    {
+      "image": "after-boundary1-off.png",
+      "image_sha256": "e4c6aa7ef27751276fa7633b180575485f07f52a02d660d4daf29bc75d30b479",
+      "accesskit": "after-boundary1-off.ax.txt",
+      "accesskit_sha256": "50dd4dd965a131954c452f81825ec0971618f86a67eae2f5e96638a4e5822b80",
+      "focused_node": "role: MultilineTextInput,\n                actions: [\n                    Focus,\n                ],\n                label: \"Type\",\n                bounds: Rect { origin: (301.4375, 291.15625), size: 2.0W×87.03125H },",
+      "anchor_utf8_byte": 1,
+      "caret_utf8_byte": 1,
+      "font": {
+        "family": "Noto Sans Hebrew",
+        "missing": false,
+        "missingGlyphs": 0,
+        "objects": 1,
+        "resolved": {
+          "family": "Noto Sans Hebrew",
+          "style": "Regular"
+        },
+        "runs": 1,
+        "status": "exact",
+        "style": "Regular"
+      }
+    },
+    {
+      "image": "after-keyboard-moved-collapsed.png",
+      "image_sha256": "aee14e84cd552ea4ec04fdd2d7b8fc6016c6c48b11b2bc25c4a4d02c253f7227",
+      "accesskit": "after-keyboard-moved-collapsed.ax.txt",
+      "accesskit_sha256": "66903771716b1caa6997ada1f35ea35d4f00d8b9107cfbff44ea179dbc4d7a94",
+      "focused_node": "role: MultilineTextInput,\n                actions: [\n                    Focus,\n                ],\n                label: \"Type\",\n                bounds: Rect { origin: (189.0, 291.15625), size: 2.0W×87.03125H },",
+      "anchor_utf8_byte": 0,
+      "caret_utf8_byte": 0,
+      "font": {
+        "family": "Noto Sans Hebrew",
+        "missing": false,
+        "missingGlyphs": 0,
+        "objects": 1,
+        "resolved": {
+          "family": "Noto Sans Hebrew",
+          "style": "Regular"
+        },
+        "runs": 1,
+        "status": "exact",
+        "style": "Regular"
+      }
+    }
+  ],
+  "keyboard_traces": {
+    "before-current": [
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": "boundary1-on",
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.6625,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 11.113,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 12.0,
+        "capture": null,
+        "anchor_utf8_byte": 5,
+        "caret_utf8_byte": 5
+      },
+      {
+        "time": 13.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 13.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 14.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 6
+      },
+      {
+        "time": 14.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 6
+      },
+      {
+        "time": 15.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 15.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      }
+    ],
+    "after-current": [
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.0,
+        "capture": "boundary1-on",
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 10.6625,
+        "capture": "boundary1-off",
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 11.113,
+        "capture": null,
+        "anchor_utf8_byte": 1,
+        "caret_utf8_byte": 1
+      },
+      {
+        "time": 12.0,
+        "capture": null,
+        "anchor_utf8_byte": 5,
+        "caret_utf8_byte": 5
+      },
+      {
+        "time": 13.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 13.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 14.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 6
+      },
+      {
+        "time": 14.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 6
+      },
+      {
+        "time": 15.0,
+        "capture": null,
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      },
+      {
+        "time": 15.0,
+        "capture": "keyboard-moved-collapsed",
+        "anchor_utf8_byte": 0,
+        "caret_utf8_byte": 0
+      }
+    ]
+  }
+}
