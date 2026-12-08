@@ -246,10 +246,45 @@ impl DerefMut for AppSlot {
     }
 }
 
+type OutsidePrefixTrace = Rc<RefCell<Option<Vec<String>>>>;
+
+fn outside_prefix_pass(app: &VectorcraftApp, ctx: &egui::Context, interaction_before: bool, step: usize) -> String {
+    let buttons = ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerButton { button: PointerButton::Primary, pressed, pos, .. } => Some((*pressed, *pos)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let state = app.session.active().unwrap();
+    // Both diagnostic callers use the only view of their active document. Mirror the Document canvas id for that view.
+    let window = (app.session.active_index().unwrap(), 1_u32);
+    let host = craft::ui::canvas::ToolHost::in_gesture(ctx, egui::Id::unique("Document").with(window));
+    let drag = app.canvas.last_drag.map(|(screen, event)| (screen, event.pos));
+    let camera = app.view().map(|view| (view.center, view.zoom));
+    let pointer_input = craft::ui::runtime::pointer::with_pass_pointer(ctx, |pointer| {
+        format!("dispatch_events={:?} retained_targets={:?} primary_down={}", pointer.events, pointer.press_targets, pointer.primary_down)
+    });
+    format!(
+        "step={step} pass={} raw_buttons={buttons:?} {pointer_input} host={host} grab={:?} drag={drag:?} camera={camera:?} interaction={interaction_before}->{} tool={} selection={:?} undo={}",
+        ctx.current_pass_index(),
+        app.canvas.grab,
+        app.session.in_interaction(),
+        app.session.tool_id(),
+        state.selection.objects,
+        state.history.undo.len(),
+    )
+}
+
 struct Scene {
     app: AppSlot,
     fixture: Fixture,
     bridge: Rc<RefCell<Option<VectorcraftApp>>>,
+    outside_prefix_trace: OutsidePrefixTrace,
     clock: f64,
     ctx: egui::Context,
     output: egui::FullOutput,
@@ -292,11 +327,19 @@ impl Scene {
         v.zoom = 1.5;
         let bridge: Rc<RefCell<Option<VectorcraftApp>>> = Rc::default();
         let in_frame = bridge.clone();
+        let outside_prefix_trace: OutsidePrefixTrace = Rc::default();
+        let traced = outside_prefix_trace.clone();
         let mut fixture = Fixture::new(move |ui| {
             let mut slot = in_frame.borrow_mut();
             let app = slot.as_mut().expect("the scene lent its app to the native frame");
+            let recording = traced.borrow().is_some();
+            let interaction_before = recording && app.session.in_interaction();
             app.tick(ui.ctx());
             app.ui(ui);
+            if let Some(trace) = &mut *traced.borrow_mut() {
+                let step = trace.len();
+                trace.push(outside_prefix_pass(app, ui.ctx(), interaction_before, step));
+            }
             let _ = app.frame_input(take_output(ui.ctx()));
         });
         fixture.record_paint();
@@ -306,6 +349,7 @@ impl Scene {
             app: AppSlot(Some(app)),
             fixture,
             bridge,
+            outside_prefix_trace,
             clock: 0.0,
             ctx,
             output: Default::default(),
@@ -1491,6 +1535,74 @@ synchronous_test!(review_4626118640_primary_down_owns_split_mode_before_later_mo
     }
 });
 
+// Diagnostic controls for the outside-prefix case, separate from the original regression.
+synchronous_test!(review_8211_outside_prefix_split_isolation, {
+    let _globals = Globals::new();
+    let mut failed = Vec::new();
+    for (label, split, outside_toolbar) in [
+        ("original coordinates with Split", true, true),
+        ("original coordinates without Split", false, true),
+        ("inert outside coordinates with Split", true, false),
+        ("inert outside coordinates without Split", false, false),
+    ] {
+        let mut s = Scene::new();
+        if split {
+            s.enable();
+            s.command("view.splitOutline");
+        }
+        s.app.run("select.set", json!({"ids":[]})).unwrap();
+        s.idle();
+        let original = s.document();
+        let before = s.bounds();
+        let undo = s.app.session.active().unwrap().history.undo.len();
+        let start = s.screen(Point::new(100.0, 100.0));
+        let later = s.screen(Point::new(220.0, 100.0));
+        let end = s.screen(Point::new(230.0, 100.0));
+        let outside = if outside_toolbar { pos2(s.rect().left() - 20.0, start.y) } else { pos2(-20.0, -20.0) };
+        let hits = craft::ui::runtime::pointer::shapes_at(&s.ctx, outside);
+        assert!(!s.rect().contains(outside));
+        if !outside_toolbar {
+            assert!(hits.is_empty(), "the neutral outside point cannot take a press");
+        }
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let observe = |s: &Scene| {
+            (
+                s.app.session.tool_id().to_owned(),
+                s.app.session.in_interaction(),
+                s.app.session.active().unwrap().selection.objects.clone(),
+                s.ctx.input(|i| i.pointer.primary_down()),
+            )
+        };
+        *s.outside_prefix_trace.borrow_mut() = Some(Vec::new());
+        s.frame(vec![
+            Event::PointerMoved(outside),
+            button(outside, true),
+            button(outside, false),
+            Event::PointerMoved(start),
+            button(start, true),
+            Event::PointerMoved(later),
+        ]);
+        let admitted = observe(&s);
+        s.frame(vec![Event::PointerMoved(end)]);
+        let moved = observe(&s);
+        s.release(end, PointerButton::Primary);
+        let released = observe(&s);
+        let trace = s.outside_prefix_trace.borrow_mut().take().unwrap();
+        let bounds = s.bounds();
+        let steps = s.app.session.active().unwrap().history.undo.len();
+        let translated = (bounds.x0 - before.x0 - 130.0).abs() < 1e-6 && (bounds.y0 - before.y0).abs() < 1e-6;
+        if translated && steps == undo + 1 && released.2 == [s.rectangle] {
+            s.command("edit.undo");
+            assert_eq!(s.document(), original, "{label}: one Undo restores the actual document");
+        } else {
+            failed.push(format!(
+                "{label}: outside={outside:?}, hits={hits:?}, admitted={admitted:?}, moved={moved:?}, released={released:?}, bounds={bounds:?}, undo={undo}->{steps}, passes={trace:?}"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+});
+
 fn review_597489_divider_point(s: &Scene, fraction: f32) -> Pos2 {
     pos2(s.rect().left() + s.rect().width() * fraction, s.rect().center().y)
 }
@@ -1899,7 +2011,11 @@ fn review_597704_old_zoom_up_before_alt_down(coalesced: bool) -> (Point, f64) {
         assert!(s.app.view().unwrap().zoom > initial_zoom, "CONTROL: the old no-Alt stationary Zoom release zooms in");
         s.frame(vec![Event::ModifiersChanged(Modifiers::ALT), alt_down]);
     }
-    assert!(s.app.view().unwrap().zoom > initial_zoom, "REGRESSION: a later Alt Down cannot turn the old no-Alt Zoom Up into zoom-out");
+    let actual_zoom = s.app.view().unwrap().zoom;
+    assert!(
+        actual_zoom > initial_zoom,
+        "REGRESSION: a later Alt Down cannot turn the old no-Alt Zoom Up into zoom-out (coalesced={coalesced}, initial={initial_zoom}, actual={actual_zoom})"
+    );
     let expected = (s.app.view().unwrap().center, s.app.view().unwrap().zoom);
     let moved = review_597489_divider_point(&s, 0.7);
     s.frame(vec![Event::PointerMoved(moved)]);
@@ -1945,6 +2061,7 @@ fn review_597704_handoff_completed_zoom(coalesced: bool, space_after_up: bool) {
     let up = p + vec2(110.0, 65.0);
     let hover = p + vec2(180.0, 120.0);
     let expected = review_597704_zoom_expected(&s, p, up);
+    *s.outside_prefix_trace.borrow_mut() = Some(Vec::new());
     if coalesced {
         let mut events =
             vec![review_597489_primary(old_up, false), review_597489_primary(p, true), Event::PointerMoved(q), review_597489_primary(up, false)];
@@ -1968,7 +2085,22 @@ fn review_597704_handoff_completed_zoom(coalesced: bool, space_after_up: bool) {
     }
     assert!(!s.ctx.input(|i| i.pointer.primary_down()));
     assert!((s.fraction() - 0.65).abs() < 1e-6, "old divider ends only at its own Up");
-    review_597704_assert_camera(&s, expected, "REGRESSION: new Zoom finishes at its associated Up in this frame");
+    let label = format!("new Zoom finishes at its associated Up (coalesced={coalesced}, space_after_up={space_after_up})");
+    let view = s.app.view().unwrap();
+    let at_original_boundary = (view.center, view.zoom);
+    if view.center.distance(expected.0) >= 1e-6 || (view.zoom - expected.1).abs() >= 1e-6 {
+        let repaint_requested = s.fixture.repaint_requested();
+        s.frame(vec![]);
+        let after_idle = s.app.view().unwrap();
+        let passes = s.outside_prefix_trace.borrow_mut().take().unwrap();
+        panic!(
+            "{label}: camera {at_original_boundary:?}, expected {expected:?}, repaint={repaint_requested}, next idle camera {:?}\n{}",
+            (after_idle.center, after_idle.zoom),
+            passes.join("\n"),
+        );
+    }
+    s.outside_prefix_trace.borrow_mut().take();
+    review_597704_assert_camera(&s, expected, &label);
     s.frame(vec![Event::PointerMoved(hover + vec2(15.0, 10.0))]);
     review_597704_assert_camera(&s, expected, "button-up hover cannot finish a stale ZoomBox");
     assert_eq!(s.snapshot(), document);
