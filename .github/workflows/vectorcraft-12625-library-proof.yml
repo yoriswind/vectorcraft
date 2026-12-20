@@ -1,0 +1,90 @@
+name: 'VectorCraft #12625 library color proof'
+on:
+  push:
+    branches: ['codex/12625-library-proof-dbbbb2c7']
+permissions:
+  contents: read
+jobs:
+  library-colors:
+    if: github.repository == 'yoriswind/vectorcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify product and base
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "2d0995064afb770598443f53c6998336d5e779ab"
+          test "$(git rev-parse HEAD^^)" = "dbbbb2c706195122e948a452afd61e1db5b0dda9"
+          test "$(git rev-parse HEAD^{tree})" != "25bb097b86c3ef573f4c293ef098b2fb2196aff2"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "25bb097b86c3ef573f4c293ef098b2fb2196aff2"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/vectorcraft-12625-library-proof.yml"
+          git log -2 --format='%H %P %T'
+          rustc --version
+      - name: Install Ubuntu test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev
+      - name: Check failed-save recovery
+        id: receipt
+        run: |
+          cargo test --locked -p vectorcraft-engine --lib library_edit_keeps_the_replaced_color_after_a_flush_error -- --test-threads=1 | tee "$RUNNER_TEMP/save.log"
+          grep -F 'library_edit_keeps_the_replaced_color_after_a_flush_error ... ok' "$RUNNER_TEMP/save.log"
+      - name: Exercise List and Tile, picker identity and persistence
+        if: success() || failure() && steps.receipt.outcome == 'failure'
+        run: |
+          cases=(
+            a_library_color_context_click_leaves_the_selected_art_unchanged
+            library_color_picker_and_label_edit_the_stored_entry
+            edited_library_colors_survive_reload_without_changing_other_items
+            library_picker_keeps_its_stored_color_when_only_web_colors_is_remembered
+            equal_library_color_edit_reconciles_the_saved_file
+            library_picker_refuses_replaced_entry_but_accepts_unrelated_edits
+          )
+          cargo test --locked -p vectorcraft-ui-egui --lib -- "${cases[@]}" --test-threads=1 | tee "$RUNNER_TEMP/ui.log"
+          for name in "${cases[@]}"; do
+            grep -F "$name ... ok" "$RUNNER_TEMP/ui.log"
+          done
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/ui.log"
+      - name: Check both crates with strict Clippy
+        if: "!cancelled() && (steps.receipt.outcome == 'success' || steps.receipt.outcome == 'failure')"
+        run: cargo clippy --locked -p vectorcraft-engine -p vectorcraft-ui-egui --all-targets -- -D warnings
+      - name: Confirm ignoring the replacement receipt fails the same test
+        if: "!cancelled() && steps.receipt.outcome == 'success'"
+        run: |
+          git apply - <<'PATCH'
+          diff --git a/crates/engine/src/cmd/library.rs b/crates/engine/src/cmd/library.rs
+          index a145c34f5e910c9dbc928607412c857a5db92f8f..43bf9e34b24888fa3c96c08aa6edcc9d4e3a0a59 100644
+          --- a/crates/engine/src/cmd/library.rs
+          +++ b/crates/engine/src/cmd/library.rs
+          @@ -196,7 +196,7 @@ fn library_save(save: impl FnOnce() -> Result<()>) -> (Result<()>, bool) {
+                   let placed = Rc::new(std::cell::Cell::new(false));
+                   let receipt = Rc::clone(&placed);
+                   let result = crate::file_access::with_write_record(Rc::new(move |_| receipt.set(true)), save);
+          -        (result, placed.get())
+          +        (result, false)
+               }
+               #[cfg(target_arch = "wasm32")]
+               {
+          PATCH
+          test "$(git diff --name-only)" = 'crates/engine/src/cmd/library.rs'
+          log="$RUNNER_TEMP/negative.log"
+          if cargo test --locked -p vectorcraft-engine --lib library_edit_keeps_the_replaced_color_after_a_flush_error -- --test-threads=1 >"$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -F 'library_edit_keeps_the_replaced_color_after_a_flush_error ... FAILED' "$log"
+          grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log"
