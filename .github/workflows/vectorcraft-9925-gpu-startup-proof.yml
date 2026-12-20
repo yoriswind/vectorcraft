@@ -1,0 +1,84 @@
+name: 'VectorCraft #9925 GPU startup proof'
+
+on:
+  push:
+    branches: ['codex/9925-gpu-startup-proof-df3aa38d']
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-startup:
+    if: github.repository == 'yoriswind/vectorcraft'
+    name: GPU startup (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out the diagnostic commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify the selected source and toolchain
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          product='46035d2e78a3c98183e37b9c1517469235d1fca6'
+          test "$(git rev-parse HEAD^)" = "$product"
+          test "$(git rev-parse "$product^1")" = 'df3aa38d2dff126c5d3bfef7f69d2e5671e78eb9'
+          test "$(git rev-parse "$product^2")" = '8c9eabd37d8f1a8c303224fad7657519de8c33d7'
+          test "$(git rev-parse "$product^{tree}")" = '06b8c292d58db9d6110df51320bc1771dc8fd3b8'
+          test "$(git diff --name-only "$product" HEAD)" = '.github/workflows/vectorcraft-9925-gpu-startup-proof.yml'
+          git log -1 --format='diagnostic checkout %H, parents %P'
+          git show -s --format='tested product %H, parents %P, tree %T' "$product"
+          rustc --version
+      - name: Install Ubuntu test dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev
+      - name: Build the VectorCraft desktop test binary
+        shell: bash
+        run: cargo test --locked -p vectorcraft --bin vectorcraft --no-run
+      - name: Run the seven GPU startup cases
+        shell: bash
+        run: |
+          cases=(
+            automatic_keeps_the_systems_order_on_linux_and_saves_power_elsewhere
+            shared_preferences_and_missing_choices_keep_the_shared_fallback_notices
+            a_saved_vulkan_listing_crash_tries_dx12_before_opengl
+            a_saved_opengl_listing_crash_tries_dx12_before_opengl
+            saved_or_named_adapter_prefers_an_eligible_exact_key_to_a_wildcard_driver
+            excluding_a_corrected_driver_never_resurrects_its_stale_sibling
+            startup_recovery_keeps_adapter_identity_and_saved_notices_on_the_selected_attempt
+          )
+          failed=0
+          for name in "${cases[@]}"; do
+            test_name="gpu::tests::$name"
+            log="$(mktemp)"
+            if cargo test --locked -p vectorcraft --bin vectorcraft "$test_name" -- --exact --nocapture --test-threads=1 2>&1 | tee "$log" \
+              && grep -Fq "test $test_name ... ok" "$log" \
+              && grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              printf 'PASS %s\n' "$test_name"
+            else
+              printf 'FAIL %s\n' "$test_name"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Check VectorCraft Clippy
+        shell: bash
+        run: cargo clippy --locked -p vectorcraft --all-targets -- -D warnings
