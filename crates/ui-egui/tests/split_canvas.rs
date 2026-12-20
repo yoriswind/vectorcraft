@@ -1502,8 +1502,9 @@ synchronous_test!(review_4626118640_primary_down_owns_split_mode_before_later_mo
         let later = if later_divider { divider } else { comparison };
         let mut events = vec![];
         if outside_prefix {
-            let outside = pos2(s.rect().left() - 20.0, start.y);
+            let outside = pos2(-20.0, -20.0);
             assert!(!s.rect().contains(outside));
+            assert!(craft::ui::runtime::pointer::shapes_at(&s.ctx, outside).is_empty(), "the neutral prefix cannot change tools");
             events.extend([
                 Event::PointerMoved(outside),
                 Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
@@ -1516,6 +1517,7 @@ synchronous_test!(review_4626118640_primary_down_owns_split_mode_before_later_mo
             Event::PointerMoved(later),
         ]);
         s.frame(events);
+        assert_eq!(s.app.session.tool_id(), "selection", "CONTROL: {label}: the outside prefix leaves the Selection tool active");
         assert_eq!(
             s.app.session.active().unwrap().selection.objects,
             vec![s.rectangle],
@@ -1591,14 +1593,19 @@ synchronous_test!(review_8211_outside_prefix_split_isolation, {
         let bounds = s.bounds();
         let steps = s.app.session.active().unwrap().history.undo.len();
         let translated = (bounds.x0 - before.x0 - 130.0).abs() < 1e-6 && (bounds.y0 - before.y0).abs() < 1e-6;
-        if translated && steps == undo + 1 && released.2 == [s.rectangle] {
+        if outside_toolbar {
+            // The old coordinates reach a toolbar button. It changes tools before the canvas Down.
+            if admitted.0 == "eraser" && released.0 == "eraser" && s.document() == original && steps == undo {
+                continue;
+            }
+        } else if admitted.0 == "selection" && translated && steps == undo + 1 && released.2 == [s.rectangle] {
             s.command("edit.undo");
             assert_eq!(s.document(), original, "{label}: one Undo restores the actual document");
-        } else {
-            failed.push(format!(
-                "{label}: outside={outside:?}, hits={hits:?}, admitted={admitted:?}, moved={moved:?}, released={released:?}, bounds={bounds:?}, undo={undo}->{steps}, passes={trace:?}"
-            ));
+            continue;
         }
+        failed.push(format!(
+            "{label}: outside={outside:?}, hits={hits:?}, admitted={admitted:?}, moved={moved:?}, released={released:?}, bounds={bounds:?}, undo={undo}->{steps}, passes={trace:?}"
+        ));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 });
@@ -1787,8 +1794,14 @@ fn review_597489_marquee_mode_case(split_on: bool, enable_while_held: bool) {
     if s.app.view().unwrap().split.enabled {
         // A new press wholly in the comparison side must use Outline, proving the
         // real mode-sensitive fixture and retirement of the previous gesture's mode.
-        let p = s.screen(Point::new(170.0, 120.0));
-        let q = s.screen(Point::new(190.0, 150.0));
+        let p = Point::new(170.0, 120.0);
+        let q = Point::new(190.0, 150.0);
+        let marquee = DocRect::from_points(p, q);
+        let doc = &s.app.session.active().unwrap().doc;
+        let geometry = |outline| vectorcraft_doc::hit::marquee_in_view(doc, marquee, None, false, outline, false);
+        assert!(geometry(false).is_empty(), "CONTROL: the moved clipping path excludes the fixture marquee in Preview");
+        assert_eq!(geometry(true), vec![group], "CONTROL: the plain clipping path admits the fixture marquee in Outline");
+        let (p, q) = (s.screen(p), s.screen(q));
         assert!(p.x > s.point_on_divider().x + 10.0 && q.x > s.point_on_divider().x + 10.0);
         s.press(p, PointerButton::Primary);
         s.frame(vec![Event::PointerMoved(q)]);
@@ -1806,8 +1819,8 @@ fn review_597489_marquee_mode_case(split_on: bool, enable_while_held: bool) {
 synchronous_test!(review_597489_split_enabled_during_a_tool_gesture_keeps_its_start_mode, {
     let _globals = Globals::new();
     review_597489_marquee_mode_case(false, false); // Ordinary Split-OFF control.
+    review_597489_marquee_mode_case(false, true); // Enable comparison during the held tool gesture.
     review_597489_marquee_mode_case(true, false); // Existing latch and fresh Outline control.
-    review_597489_marquee_mode_case(false, true);
 });
 
 fn review_597489_completed_handle(coalesced: bool) {
