@@ -23,6 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 4
       - name: Check out the CI font inputs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -34,8 +35,10 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse 'HEAD^')" = '93e695ed634dde3a870ad68afa03a5f21ad7df43'
-          test "$(git rev-parse 'HEAD^1^2')" = '39868da6039550b2ec61f626476c7b46c6db6e84'
+          composition='93e695ed634dde3a870ad68afa03a5f21ad7df43'
+          git merge-base --is-ancestor "$composition" HEAD
+          test "$(git rev-parse "$composition^2")" = '39868da6039550b2ec61f626476c7b46c6db6e84'
+          git diff --exit-code "$composition" HEAD -- . ':(exclude).github/workflows/vectorcraft-8211-split-diagnostic.yml'
           rustc --version
       - name: Install the VectorCraft Ubuntu test dependencies
         shell: bash
