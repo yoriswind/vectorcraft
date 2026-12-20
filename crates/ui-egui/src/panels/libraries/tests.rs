@@ -591,6 +591,286 @@ fn typed_library_group_and_item_names_reach_the_library_commands() {
     assert!(open_dialogs(&panel.app()).is_empty());
 }
 
+/// A color's menu does not paint the selected object, and a primary click still does.
+#[test]
+fn a_library_color_context_click_leaves_the_selected_art_unchanged() {
+    for list in [false, true] {
+        let mut app = app();
+        app.run("library.create", json!({"name": "Brand"})).unwrap();
+        app.run("library.add", json!({"kind": "fillColor", "name": "Ocean Blue", "color": "#0044aa"})).unwrap();
+        let id = art(&mut app, 10.0, None)[0];
+        app.run("select.set", json!({"ids": [id.0]})).unwrap();
+        app.run("paint.setFill", json!({"color": "#dd0000"})).unwrap();
+        app.ui.libraries_list_view = list;
+        let mut panel = Harness::new(app, show);
+        panel.frame();
+        let fill = |p: &Harness| p.app().session.active().unwrap().doc.node(id).unwrap().appearance.fill_paint().color().unwrap().to_hex();
+        let before = fill(&panel);
+        let (shapes, _) = panel.paint_at(1.0);
+        let chip = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_rgb(0, 68, 170) => Some(rect.rect.center()),
+                _ => None,
+            })
+            .expect("the Ocean Blue thumbnail is painted");
+        let context_button =
+            |pressed| egui::Event::PointerButton { pos: chip, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        panel.frame_with(vec![egui::Event::PointerMoved(chip)]);
+        panel.frame_with(vec![context_button(true)]);
+        panel.frame_with(vec![context_button(false)]);
+        assert!(panel.shows("Edit…"), "the thumbnail menu opens in list view {list}");
+        assert_eq!(fill(&panel), before, "the thumbnail menu leaves art unchanged in list view {list}");
+        panel.key(Key::Escape, Modifiers::NONE);
+        panel.frame();
+        panel.click_at(chip);
+        assert_eq!(fill(&panel), "#0044aa", "primary click on the thumbnail applies the color in list view {list}");
+        assert!(open_dialogs(&panel.app()).is_empty(), "a primary click on the thumbnail does not open the editor");
+
+        // Preserve the row's lead. Repainting the artwork elsewhere must leave the same
+        // selected swatch usable without making the collection change its selection again.
+        panel.advance(1.0);
+        panel.app().run("paint.setFill", json!({"color": "#dd0000"})).unwrap();
+        panel.frame();
+        assert_eq!(fill(&panel), before);
+        panel.click_at(chip);
+        assert_eq!(fill(&panel), "#0044aa", "a repeated independent thumbnail click reapplies the color in list view {list}");
+        assert!(open_dialogs(&panel.app()).is_empty(), "the repeated single click also does not open an editor");
+
+        // The first click of a double click still reapplies the swatch. The second
+        // click activates the editor exactly once, after the ordinary click.
+        panel.advance(1.0);
+        panel.app().run("paint.setFill", json!({"color": "#dd0000"})).unwrap();
+        panel.frame();
+        assert_eq!(fill(&panel), before);
+        panel.double_click_at(chip);
+        assert_eq!(fill(&panel), "#0044aa", "the first click of a double click applies the swatch in list view {list}");
+        assert_eq!(panel.app().color_dialogs.pickers.len(), 1, "a thumbnail double click opens one color editor in list view {list}");
+    }
+}
+
+/// Editing a library color keeps its group, name, ink model and unrelated entries. The
+/// picker only saves on OK; renaming the label keeps the group reference in step.
+#[test]
+fn library_color_picker_and_label_edit_the_stored_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.session.libraries.set_dir(Some(dir.path().to_string_lossy().into_owned()));
+    app.run("library.create", json!({"name": "Brand"})).unwrap();
+    app.run("library.add", json!({"kind": "fillColor", "name": "Blue", "color": "#0044aa"})).unwrap();
+    app.run("library.add", json!({"kind": "fillColor", "name": "Ink", "color": {"c": 80, "m": 0, "y": 40, "k": 10}})).unwrap();
+    app.run("library.createGroup", json!({"name": "Cool", "items": [{"kind": "fillColor", "item": "Blue"}]})).unwrap();
+    let library = dir.path().join("Brand.vclibrary");
+    let saved = std::fs::read(&library).unwrap();
+    let art_id = art(&mut app, 10.0, None)[0];
+    app.run("select.set", json!({"ids": [art_id.0]})).unwrap();
+    app.run("paint.setFill", json!({"color": "#dd0000"})).unwrap();
+    let art_fill = |app: &VectorcraftApp| app.session.active().unwrap().doc.node(art_id).unwrap().appearance.fill_paint().color().unwrap().to_hex();
+    let undo_len = |app: &VectorcraftApp| app.session.doc().unwrap().history.undo.len();
+    let original_undo = undo_len(&app);
+    app.ui.libraries_list_view = true;
+    let mut panel = Harness::new(app, show);
+    panel.frame();
+    panel.secondary_click("Blue");
+    assert!(panel.shows("Edit…") && panel.shows("Rename…"));
+    panel.click("Edit…");
+    let id = panel.app().color_dialogs.pickers.last().unwrap().id;
+    let ctx = panel.ctx().clone();
+    let dialogs = panel.app().dialogs().unwrap();
+    let changed = |panel: &Harness, id, color| {
+        let displayed = || dialogs.with(|h| h.get_mut_by_id::<craft::color_ui::ui::ColorPickerDialog>(id).unwrap().current().unwrap().color);
+        let before = displayed();
+        assert!(dialogs.with(|h| h.set_json_field(&ctx, id, "color", json!(color))).is_ok());
+        assert_ne!(displayed(), before, "the live picker must actually hold a different color");
+        crate::dialogs::color_picker::pump(&mut panel.app(), &ctx);
+        assert_eq!(art_fill(&panel.app()), "#dd0000", "changing a library color must not preview on selected art");
+        assert_eq!(undo_len(&panel.app()), original_undo);
+        assert!(!panel.app().session.in_interaction());
+        assert_eq!(std::fs::read(&library).unwrap(), saved, "the library is unchanged until OK");
+    };
+    changed(&panel, id, "#117733");
+    assert!(dialogs.with(|h| h.cancel_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut panel.app(), &ctx);
+    assert_eq!(panel.app().session.libraries.get("Brand").unwrap().colors[0].color.to_hex(), "#0044aa");
+    assert_eq!(std::fs::read(&library).unwrap(), saved);
+
+    let (shapes, _) = panel.paint_at(1.0);
+    let chip = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_rgb(0, 68, 170) => Some(rect.rect.center()),
+            _ => None,
+        })
+        .expect("the Blue color thumbnail is painted");
+    panel.double_click_at(chip);
+    let id = panel.app().color_dialogs.pickers.last().unwrap().id;
+    assert!(dialogs.with(|h| h.cancel_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut panel.app(), &ctx);
+
+    panel.secondary_click("Blue");
+    panel.click("Edit…");
+    let id = panel.app().color_dialogs.pickers.last().unwrap().id;
+    // The thumbnail double click applies Blue while opening the editor. Give the selected art
+    // its sentinel fill again and capture this later history before testing OK.
+    panel.app().run("paint.setFill", json!({"color": "#dd0000"})).unwrap();
+    let undo_before_ok = undo_len(&panel.app());
+    assert!(dialogs.with(|h| h.set_json_field(&ctx, id, "color", json!("#2266aa"))).is_ok());
+    crate::dialogs::color_picker::pump(&mut panel.app(), &ctx);
+    assert_eq!(art_fill(&panel.app()), "#dd0000");
+    assert_eq!(std::fs::read(&library).unwrap(), saved);
+    assert!(dialogs.with(|h| h.confirm_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut panel.app(), &ctx);
+    panel.frame();
+    let lib = panel.app().session.libraries.get("Brand").unwrap().clone();
+    assert_eq!(lib.colors[0].color.to_hex(), "#2266aa");
+    assert_eq!(art_fill(&panel.app()), "#dd0000", "OK changes only the stored library color");
+    assert_eq!(undo_len(&panel.app()), undo_before_ok);
+    assert_ne!(std::fs::read(&library).unwrap(), saved, "OK persists the changed library color");
+    assert_eq!(lib.colors[1].name, "Ink");
+    assert!(matches!(lib.colors[1].color, Color::Cmyk { .. }));
+    panel.double_click("Blue");
+    panel.key(Key::A, Modifiers::COMMAND);
+    panel.type_text("Ocean");
+    panel.key(Key::Enter, Modifiers::NONE);
+    panel.frame();
+    assert_eq!(group_names(&mut panel.app()), [("Cool".to_string(), vec!["Ocean".to_string()])]);
+}
+
+/// Editing and renaming save the library itself, including spot metadata and group order.
+#[test]
+fn edited_library_colors_survive_reload_without_changing_other_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.session.libraries.set_dir(Some(dir.path().to_string_lossy().into_owned()));
+    app.run("library.create", json!({"name": "Brand"})).unwrap();
+    app.run("swatch.new", json!({"name": "Spot", "color": "#cc0044", "spot": true})).unwrap();
+    app.run("library.add", json!({"kind": "fillColor", "color": "#cc0044", "swatch": "Spot", "tint": 50})).unwrap();
+    let name = app.session.libraries.get("Brand").unwrap().colors[0].name.clone();
+    app.run("library.add", json!({"kind": "fillColor", "name": "Other", "color": "#ffffff"})).unwrap();
+    app.run("library.createGroup", json!({"name": "Cool", "items": [{"kind": "fillColor", "item": name}]})).unwrap();
+    let before = app.session.libraries.get("Brand").unwrap().colors[0].clone();
+    assert_eq!((before.spot.as_deref(), before.tint), (Some("Spot"), 0.5));
+    app.run("library.editColor", json!({"item": name, "color": {"c": 20, "m": 40, "y": 60, "k": 10}})).unwrap();
+    app.run("library.renameItem", json!({"kind": "fillColor", "item": name, "name": "New Spot"})).unwrap();
+    assert!(app.run("library.editColor", json!({"item": "Other", "color": "invalid"})).is_err());
+    app.session.libraries.set_dir(Some(dir.path().to_string_lossy().into_owned()));
+    let lib = app.session.libraries.get("Brand").unwrap();
+    assert_eq!(lib.colors[0].name, "New Spot");
+    assert!(matches!(lib.colors[0].color, Color::Cmyk { .. }));
+    assert_eq!((lib.colors[0].spot.as_ref(), lib.colors[0].tint), (before.spot.as_ref(), before.tint));
+    assert_eq!(lib.colors[1].color.to_hex(), "#ffffff");
+    assert_eq!(group_names(&mut app), [("Cool".to_string(), vec!["New Spot".to_string()])]);
+}
+
+#[test]
+fn library_picker_keeps_its_stored_color_when_only_web_colors_is_remembered() {
+    use craft::color_ui::ui::ColorPickerDialog;
+    use craft::ui::dialog::StackDialog;
+
+    // Headless picker startup recalls settings from the host, not from the window alone.
+    let ctx = crate::testing::window_context();
+    let mut app = app();
+    app.host = std::sync::Arc::new(craft::host::Host::builder(app.host.app().clone()).build());
+    craft::host::Host::clone(&app.host).install(&ctx);
+    app.ui_ctx = Some(ctx.clone());
+    let ordinary_picker_remembers = |app: &mut VectorcraftApp| {
+        app.run("ui.colorPicker", json!({})).unwrap();
+        let id = app.color_dialogs.pickers.last().unwrap().id;
+        let remembered = app.dialogs().unwrap().with(|host| {
+            // Setting the model initializes the picker without changing Only Web Colors.
+            host.set_json_field(&ctx, id, "model", json!("rgb")).unwrap();
+            let fields = host.get_by_id::<ColorPickerDialog>(id).unwrap().json_fields().unwrap();
+            assert!(host.cancel_by_id(&ctx, id));
+            fields["webColors"].as_bool()
+        });
+        crate::dialogs::color_picker::pump(app, &ctx);
+        remembered
+    };
+    app.run("library.create", json!({"name": "Brand"})).unwrap();
+    app.run("library.add", json!({"kind": "fillColor", "name": "Blue", "color": "#2266aa"})).unwrap();
+    app.run("ui.colorPicker", json!({})).unwrap();
+    let id = app.color_dialogs.pickers.last().unwrap().id;
+    app.dialogs().unwrap().with(|h| h.set_json_field(&ctx, id, "webColors", json!(true)).unwrap());
+    assert!(app.dialogs().unwrap().with(|h| h.confirm_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut app, &ctx);
+    assert_eq!(ordinary_picker_remembers(&mut app), Some(true), "the ordinary picker recalls the stored option");
+    crate::dialogs::color_picker::open_library(&mut app, "Brand", "Blue");
+    let id = app.color_dialogs.pickers.last().unwrap().id;
+    assert!(app.dialogs().unwrap().with(|h| h.confirm_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut app, &ctx);
+    let color = app.session.libraries.get("Brand").unwrap().colors[0].color;
+    assert_eq!(color.to_hex(), "#2266aa", "the remembered web-color option does not alter the stored color");
+    crate::dialogs::color_picker::open_library(&mut app, "Brand", "Blue");
+    let id = app.color_dialogs.pickers.last().unwrap().id;
+    app.dialogs().unwrap().with(|h| h.set_json_field(&ctx, id, "color", json!("#336699")).unwrap());
+    assert!(app.dialogs().unwrap().with(|h| h.confirm_by_id(&ctx, id)));
+    crate::dialogs::color_picker::pump(&mut app, &ctx);
+    let color = app.session.libraries.get("Brand").unwrap().colors[0].color;
+    assert_eq!(color.to_hex(), "#336699", "an explicit color choice still saves");
+    assert_eq!(ordinary_picker_remembers(&mut app), Some(true), "the library picker does not replace ordinary picker memory");
+}
+#[test]
+fn equal_library_color_edit_reconciles_the_saved_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app();
+    app.session.libraries.set_dir(Some(dir.path().to_string_lossy().into_owned()));
+    app.run("library.create", json!({"name": "Brand"})).unwrap();
+    app.run("library.add", json!({"kind": "fillColor", "name": "Blue", "color": "#0044aa"})).unwrap();
+    let file = dir.path().join("Brand.vclibrary");
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{}").unwrap();
+    app.run("library.editColor", json!({"item": "Blue", "color": "#0044aa"})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+}
+
+#[test]
+fn library_picker_refuses_replaced_entry_but_accepts_unrelated_edits() {
+    let mut app = app();
+    app.run("library.create", json!({"name": "Brand"})).unwrap();
+    for (name, color) in [("Blue", "#0044aa"), ("Other", "#445566")] {
+        app.run("library.add", json!({"kind": "fillColor", "name": name, "color": color})).unwrap();
+    }
+    let panel = Harness::new(app, show);
+    let ctx = panel.ctx().clone();
+    let mut app = panel.app();
+    let color_in =
+        |app: &VectorcraftApp, name: &str| app.session.libraries.get("Brand").unwrap().colors.iter().find(|c| c.name == name).unwrap().color.to_hex();
+    for (change, picked) in [("unrelated", "#abcdef"), ("same value", "#223344"), ("changed back", "#778899"), ("replaced", "#224466")] {
+        let before = color_in(&app, "Blue");
+        assert_ne!(before, picked, "the confirmation must ask for a real change");
+        crate::dialogs::color_picker::open_library(&mut app, "Brand", "Blue");
+        let id = app.color_dialogs.pickers.last().unwrap().id;
+        match change {
+            "unrelated" => {
+                app.run("library.editColor", json!({"item": "Other", "color": "#ffffff"})).unwrap();
+            }
+            "same value" => {
+                app.run("library.editColor", json!({"item": "Blue", "color": &before})).unwrap();
+            }
+            "changed back" => {
+                app.run("library.editColor", json!({"item": "Blue", "color": "#112233"})).unwrap();
+                assert_ne!(color_in(&app, "Blue"), before);
+                app.run("library.editColor", json!({"item": "Blue", "color": &before})).unwrap();
+            }
+            "replaced" => {
+                app.run("library.removeItem", json!({"kind": "fillColor", "item": "Blue"})).unwrap();
+                app.run("library.add", json!({"kind": "fillColor", "name": "Blue", "color": &before})).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        // All four start at the captured value when OK is pressed. Entry identity distinguishes them.
+        assert_eq!(color_in(&app, "Blue"), before);
+        let other = color_in(&app, "Other");
+        let dialogs = app.dialogs().unwrap();
+        assert!(dialogs.with(|h| h.set_json_field(&ctx, id, "color", json!(picked))).is_ok());
+        assert!(dialogs.with(|h| h.confirm_by_id(&ctx, id)));
+        crate::dialogs::color_picker::pump(&mut app, &ctx);
+        let expected = if matches!(change, "changed back" | "replaced") { before.as_str() } else { picked };
+        assert_eq!(color_in(&app, "Blue"), expected, "{change}");
+        assert_eq!(color_in(&app, "Other"), other);
+    }
+}
+
 fn group_dialogs_run_with_their_library_and_group() {
     let mut app = app();
     let lib = app.run("library.create", json!({"name": "Brand"})).unwrap()["id"].as_str().unwrap().to_string();

@@ -176,6 +176,8 @@ pub struct LibraryPattern {
 /// The libraries of a session ([`Session::libraries`]).
 #[derive(Clone, Debug, Default)]
 pub struct Libraries {
+    /// Ephemeral picker identities, never stored in library files.
+    color_tokens: HashMap<(String, String), std::sync::Weak<()>>,
     /// The library folder: none in the web app and headless sessions.
     dir: Option<String>,
     /// (id: the file's stem, library), in name order.
@@ -184,7 +186,42 @@ pub struct Libraries {
     current: Option<String>,
 }
 
+/// Track just this library save. The engine records a replacement even if the final
+/// directory flush fails. Keep reporting that error, but do not roll memory back over
+/// the version now on disk. Existing outer write observers still see the file.
+fn library_save(save: impl FnOnce() -> Result<()>) -> (Result<()>, bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::rc::Rc;
+        let placed = Rc::new(std::cell::Cell::new(false));
+        let receipt = Rc::clone(&placed);
+        let result = crate::file_access::with_write_record(Rc::new(move |_| receipt.set(true)), save);
+        (result, placed.get())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (save(), false)
+    }
+}
+
 impl Libraries {
+    /// Register a live identity for this color and return its current value.
+    pub fn color_token(&mut self, library: &str, name: &str) -> Option<(Color, std::sync::Arc<()>)> {
+        let color = self.get(library)?.colors.iter().find(|c| c.name == name)?.color;
+        self.color_tokens.retain(|_, token| token.strong_count() > 0);
+        let slot = self.color_tokens.entry((library.to_string(), name.to_string())).or_default();
+        let token = slot.upgrade().unwrap_or_else(|| std::sync::Arc::new(()));
+        *slot = std::sync::Arc::downgrade(&token);
+        Some((color, token))
+    }
+
+    /// Whether this token still names the same live color entry.
+    pub fn color_token_matches(&self, library: &str, name: &str, token: &std::sync::Arc<()>) -> bool {
+        self.color_tokens
+            .get(&(library.to_string(), name.to_string()))
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|live| std::sync::Arc::ptr_eq(&live, token))
+    }
     pub fn dir(&self) -> Option<&str> {
         self.dir.as_deref()
     }
@@ -192,6 +229,7 @@ impl Libraries {
     /// Set the library folder and read its libraries (unreadable files are skipped). The folder
     /// is the app's own: automation roots don't apply to it ([`crate::file_access`]).
     pub fn set_dir(&mut self, dir: Option<String>) {
+        self.color_tokens.clear();
         self.dir = dir;
         self.libs.clear();
         if let Some(dir) = self.dir.clone() {
@@ -244,13 +282,14 @@ impl Libraries {
         let taken = |id: &str| self.libs.iter().any(|(i, _)| i.eq_ignore_ascii_case(id)) || self.file_exists(id);
         let id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|id| !taken(id)).unwrap_or_default();
         self.libs.push((id.clone(), lib));
-        if let Err(e) = self.save(&id) {
+        let (saved, placed) = library_save(|| self.save(&id));
+        if saved.is_err() && !placed {
             self.libs.retain(|(i, _)| i != &id);
-            return Err(e);
+        } else {
+            self.sort();
+            self.current = Some(id.clone());
         }
-        self.sort();
-        self.current = Some(id.clone());
-        Ok(id)
+        saved.map(|()| id)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -281,21 +320,45 @@ impl Libraries {
         })
     }
 
-    /// Change library `id` with `f` and save it; when `f` fails, or the save does, the change is
-    /// undone.
+    /// Roll back a refused change or a failed save that did not replace the file.
     fn change<T>(&mut self, id: &str, f: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
+        self.change_with_save(id, f, Self::save)
+    }
+
+    fn change_with_save<T>(
+        &mut self,
+        id: &str,
+        f: impl FnOnce(&mut Library) -> Result<T>,
+        save: impl FnOnce(&Self, &str) -> Result<()>,
+    ) -> Result<T> {
         let i = self.libs.iter().position(|(i, _)| i == id).ok_or_else(|| EngineError::Other(format!("no library `{id}`")))?;
         let before = self.libs.get(i).map(|(_, l)| l.clone()).unwrap_or_default();
         let r = match self.libs.get_mut(i) {
             Some((_, lib)) => f(lib),
             None => return Err(EngineError::Other(format!("no library `{id}`"))),
         };
-        let r = r.and_then(|r| self.save(id).map(|()| r));
-        if let Err(e) = r {
+        let (r, placed) = match r {
+            Ok(value) => {
+                let (saved, placed) = library_save(|| save(self, id));
+                (saved.map(|()| value), placed)
+            }
+            Err(error) => (Err(error), false),
+        };
+        if r.is_err() && !placed {
             if let Some((_, lib)) = self.libs.get_mut(i) {
                 *lib = before;
             }
-            return Err(e);
+            return r;
+        }
+        if let Some((_, after)) = self.libs.get(i) {
+            self.color_tokens.retain(|(library, name), token| {
+                token.strong_count() > 0
+                    && (library != id || {
+                        let old = before.colors.iter().find(|c| c.name == *name);
+                        let new = after.colors.iter().find(|c| c.name == *name);
+                        old.is_some() && old == new
+                    })
+            });
         }
         self.sort();
         r
@@ -306,6 +369,7 @@ impl Libraries {
             remove_file(&path)?;
         }
         self.libs.retain(|(i, _)| i != id);
+        self.color_tokens.retain(|(library, _), _| library != id);
         if self.current.as_deref() == Some(id) {
             self.current = None;
         }
@@ -743,6 +807,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{library?, kind, item: name (graphic: id or name), name: string (trimmed; 1 to 256 characters)} rename an item; it keeps its place and its group; another item of its kind with that name is an error, and its own name changes nothing; not undoable → {library, kind, item: its key now (graphic: its id), name}",
             always,
             rename_item
+        ),
+        cmd!(
+            "library.editColor",
+            "Edit Library Color",
+            [],
+            None,
+            "{library?, item: color name, color: color values} change a library color without moving it or changing its name → {library, item}",
+            always,
+            edit_color
         ),
         cmd!(
             "library.addToCharacterStyles",
@@ -1431,6 +1504,20 @@ fn remove_item(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+fn edit_color(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "library.editColor";
+    let id = library_id(s, p, C)?;
+    let item = str_param(p, "item").ok_or_else(|| bad(C, "missing `item`"))?;
+    let color = p.get("color").and_then(color_value).ok_or_else(|| bad(C, "bad colour"))?;
+    // Writing an equal value lets the caller retry a failed directory flush.
+    s.libraries.change(&id, |lib| {
+        let entry = lib.colors.iter_mut().find(|c| c.name == item).ok_or_else(|| bad(C, "no such library color"))?;
+        entry.color = color;
+        Ok(())
+    })?;
+    Ok(json!({ "library": id, "item": item }))
+}
+
 fn rename_item(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "library.renameItem";
     let (id, kind, item) = item_param(s, p, C)?;
@@ -1716,4 +1803,57 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     r["id"] = json!(s.libraries.insert(lib)?);
     Ok(r)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn library_edit_keeps_the_replaced_color_after_a_flush_error() {
+        let dir = vectorcraft_testkit::TempDir::new("library-color-flush");
+        let folder = dir.to_string_lossy().to_string();
+        let mut libraries = Libraries::default();
+        libraries.set_dir(Some(folder.clone()));
+        let old = Color::rgb8(10, 20, 30);
+        let new = Color::rgb8(40, 50, 60);
+        let color = LibraryColor { name: "Ink".into(), color: old, spot: None, tint: 1.0 };
+        let id = libraries.insert(Library { name: "Palette".into(), colors: vec![color], ..Default::default() }).unwrap();
+        let (_, token) = libraries.color_token(&id, "Ink").unwrap();
+        let edit = |lib: &mut Library| {
+            lib.colors.first_mut().unwrap().color = new;
+            Ok(())
+        };
+        let fail = || EngineError::Other("save failed".into());
+        assert!(libraries.change_with_save(&id, edit, |_, _| Err(fail())).is_err());
+        assert_eq!(libraries.get(&id).unwrap().colors.first().unwrap().color, old);
+        assert!(libraries.color_token_matches(&id, "Ink", &token));
+
+        // Return the same error after a real replacement. Only the writer's receipt differs.
+        let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = std::rc::Rc::clone(&writes);
+        let result = crate::file_access::with_write_record(std::rc::Rc::new(move |_| observed.set(observed.get() + 1)), || {
+            libraries.change_with_save(&id, edit, |libs, id| {
+                libs.save(id)?;
+                Err(fail())
+            })
+        });
+        assert_eq!(writes.get(), 1, "an outer write observer still learns about the replacement");
+        assert!(result.is_err());
+        assert_eq!(libraries.get(&id).unwrap().colors.first().unwrap().color, new);
+        assert!(!libraries.color_token_matches(&id, "Ink", &token));
+
+        // An unrelated save from the same session must not resurrect the old color.
+        libraries
+            .change(&id, |lib| {
+                lib.name = "Renamed".into();
+                Ok(())
+            })
+            .unwrap();
+        let mut reloaded = Libraries::default();
+        reloaded.set_dir(Some(folder));
+        let lib = reloaded.get(&id).unwrap();
+        assert_eq!(lib.name, "Renamed");
+        assert_eq!(lib.colors.first().unwrap().color, new);
+    }
 }

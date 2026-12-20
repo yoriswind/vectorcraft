@@ -10398,6 +10398,11 @@ an error, renaming an item to its own name writes nothing, and a rename is not a
 character style in the panel offers Apply Character Style (with type selected), Add to Character Styles, Move to Group,
 Rename… and Delete ([help page](https://helpx.adobe.com/illustrator/desktop/design-with-text/fonts-and-scripts/add-and-use-text-and-character-styles-in-libraries.html)).
 
+`library.editColor {library?, item, color}` changes a stored color in place and keeps its name, group, spot ink and
+tint. An invalid color or missing item changes nothing. If the writer reports that it replaced the file but could
+not flush its folder, the session keeps the edited color. Retry the same command to flush it again. In Libraries,
+Edit… opens the Color Picker and Rename… changes the name. Double-click the color to edit it or its label to rename it.
+
 Gradients and patterns are kinds of their own (the panel's + button lists Fill Gradient, Stroke Gradient, Fill Pattern
 and Stroke Pattern, and a gradient or pattern swatch dragged from the Swatches panel onto the list is added).
 `library.add {kind: "fillGradient" | "strokeGradient", swatch?}` adds the first selected object's fill or stroke
