@@ -1,0 +1,80 @@
+name: 'VectorCraft #8211 Split View diagnostic'
+
+on:
+  push:
+    branches: ['codex/8211-split-diagnostic-39868da6']
+
+permissions:
+  contents: read
+
+jobs:
+  split-view:
+    if: github.repository == 'yoriswind/vectorcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out the diagnostic commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Check out the CI font inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: 16bbfc3d451fad51971ca3f2a28c1e69e279b67c
+          path: proof-craft-fonts
+          persist-credentials: false
+      - name: Verify the selected source and toolchain
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          composition='8542b0045acb48829eb5491860f88d0bc3be3327'
+          git merge-base --is-ancestor "$composition" HEAD
+          test "$(git rev-parse "$composition^2")" = 'e36840009202e70223518f569c29e1782e7ecf21'
+          git diff --exit-code "$composition" HEAD -- . ':(exclude).github/workflows/vectorcraft-8211-split-diagnostic.yml'
+          rustc --version
+      - name: Install the VectorCraft Ubuntu test dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev
+      - name: Build the Split View integration test
+        shell: bash
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/proof-craft-fonts
+        run: cargo test --locked -p vectorcraft-ui-egui --test split_canvas --no-run
+      - name: Run all six requested Split View cases
+        shell: bash
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/proof-craft-fonts
+        run: |
+          cases=(
+            review_597489_split_enabled_during_a_tool_gesture_keeps_its_start_mode
+            review_8211_outside_prefix_split_isolation
+            review_4625287680_divider_escape_owns_bound_command_and_repeat
+            review_4626118640_primary_down_owns_split_mode_before_later_move
+            review_597704_divider_handoff_completes_new_zoom_at_its_own_up
+            review_597704_old_zoom_release_precedes_fresh_divider
+          )
+          failed=0
+          for case_name in "${cases[@]}"; do
+            log="$RUNNER_TEMP/$case_name.log"
+            if cargo test --locked -p vectorcraft-ui-egui --test split_canvas -- \
+              "$case_name" --exact --nocapture --test-threads=1 2>&1 | tee "$log" \
+              && grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              printf 'PASS %s\n' "$case_name"
+            else
+              printf 'FAIL %s\n' "$case_name"
+              failed=1
+            fi
+          done
+          exit "$failed"
