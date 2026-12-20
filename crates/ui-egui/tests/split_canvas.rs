@@ -12,12 +12,12 @@ use std::{
     rc::Rc,
 };
 
+use craft_geom::{Affine, Point, Rect as DocRect, shapes};
 use egui::{Color32, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, TextureId, pos2, vec2};
 use serde_json::{Value, json};
 use vectorcraft_color::cms;
 use vectorcraft_doc::NodeId;
 use vectorcraft_engine::Session;
-use vectorcraft_geom::{Point, Rect as DocRect};
 use vectorcraft_ui_egui::{
     VectorcraftApp, canvas, i18n,
     state::{SplitMode, SplitOrientation},
@@ -876,7 +876,7 @@ synchronous_test!(split_canvas_comparison_modes_independent_pixel_region_and_sha
     let xf = s.xf();
     let screen = s.screen(p);
     // GUI positions are f32; judge the round trip in subpixel screen units.
-    let screen_error = (xf.to_doc(screen) - p).hypot() * xf.zoom;
+    let screen_error = xf.to_doc(screen).distance(p) * xf.zoom;
     assert!(screen_error < 1e-3, "camera round-trip error: {screen_error} screen points, xf={xf:?}, p={p:?}, screen={screen:?}");
     let [a, b] = s.pair();
     assert_eq!(s.image(a), s.image(b), "shared camera after pan/zoom/rotate/resize");
@@ -969,7 +969,7 @@ synchronous_test!(split_canvas_pending_placed_bitmap_requests_a_repaint_without_
     fn held_blue_page(
         placed: &vectorcraft_doc::PlacedDocument,
         _bytes: &[u8],
-    ) -> Option<(vectorcraft_doc::Document, vectorcraft_doc::Node, vectorcraft_geom::Rect)> {
+    ) -> Option<(vectorcraft_doc::Document, vectorcraft_doc::Node, DocRect)> {
         if placed.key != FILE {
             return None;
         }
@@ -983,8 +983,8 @@ synchronous_test!(split_canvas_pending_placed_bitmap_requests_a_repaint_without_
             vectorcraft_color::Paint::None,
             0.0,
         );
-        let rect = vectorcraft_geom::Rect::new(0.0, 0.0, 40.0, 20.0);
-        let art = vectorcraft_doc::Node::path(vectorcraft_doc::NodeId(1), vectorcraft_geom::shapes::rectangle(rect), fill);
+        let rect = DocRect::new(0.0, 0.0, 40.0, 20.0);
+        let art = vectorcraft_doc::Node::path(vectorcraft_doc::NodeId(1), shapes::rectangle(rect), fill);
         Some((doc, art, rect))
     }
 
@@ -1010,7 +1010,7 @@ synchronous_test!(split_canvas_pending_placed_bitmap_requests_a_repaint_without_
         page_box: Default::default(),
         width: 40.0,
         height: 20.0,
-        xf: vectorcraft_geom::Affine::translate((100.0, 100.0)),
+        xf: Affine::translate((100.0, 100.0)),
         placement: Default::default(),
     };
     doc.insert(Some(layer), 0, vectorcraft_doc::Node::new(id, vectorcraft_doc::NodeKind::PlacedDocument(Box::new(placed)))).unwrap();
@@ -1090,7 +1090,7 @@ asynchronous_test!(split_canvas_rejects_a_bitmap_completion_between_side_renders
     fn held_blue_page(
         placed: &vectorcraft_doc::PlacedDocument,
         _bytes: &[u8],
-    ) -> Option<(vectorcraft_doc::Document, vectorcraft_doc::Node, vectorcraft_geom::Rect)> {
+    ) -> Option<(vectorcraft_doc::Document, vectorcraft_doc::Node, DocRect)> {
         if placed.key != FILE {
             return None;
         }
@@ -1104,8 +1104,8 @@ asynchronous_test!(split_canvas_rejects_a_bitmap_completion_between_side_renders
             vectorcraft_color::Paint::None,
             0.0,
         );
-        let rect = vectorcraft_geom::Rect::new(0.0, 0.0, 40.0, 20.0);
-        let art = vectorcraft_doc::Node::path(vectorcraft_doc::NodeId(1), vectorcraft_geom::shapes::rectangle(rect), fill);
+        let rect = DocRect::new(0.0, 0.0, 40.0, 20.0);
+        let art = vectorcraft_doc::Node::path(vectorcraft_doc::NodeId(1), shapes::rectangle(rect), fill);
         Some((doc, art, rect))
     }
 
@@ -1131,7 +1131,7 @@ asynchronous_test!(split_canvas_rejects_a_bitmap_completion_between_side_renders
         page_box: Default::default(),
         width: 40.0,
         height: 20.0,
-        xf: vectorcraft_geom::Affine::translate((100.0, 100.0)),
+        xf: Affine::translate((100.0, 100.0)),
         placement: Default::default(),
     };
     doc.insert(Some(layer), 0, vectorcraft_doc::Node::new(id, vectorcraft_doc::NodeKind::PlacedDocument(Box::new(placed)))).unwrap();

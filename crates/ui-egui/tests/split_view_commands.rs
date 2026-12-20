@@ -4,10 +4,10 @@
 use std::sync::{Mutex, MutexGuard};
 
 use craft::menu::Node;
+use craft_geom::Point;
 use serde_json::{Value, json};
 use vectorcraft_color::cms::{self, ColorSettings};
 use vectorcraft_engine::Session;
-use vectorcraft_geom::Point;
 use vectorcraft_render::proof::{self, ProofView};
 use vectorcraft_ui_egui::VectorcraftApp;
 use vectorcraft_ui_egui::menus;
