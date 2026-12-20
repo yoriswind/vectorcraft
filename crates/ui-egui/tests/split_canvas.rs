@@ -1761,12 +1761,24 @@ fn review_597489_mode_scene(split_on: bool) -> (Scene, NodeId) {
     (s, group)
 }
 
+fn review_597489_marquee_across_ink_edge(s: &Scene, group: NodeId, x0: f64, x1: f64) -> (Pos2, Pos2) {
+    // Outline marquee selection needs a contour inside the box. Start above the
+    // ink rectangle and cross its top edge at y=100, left of the moved clip at x=200.
+    let p = Point::new(x0, 90.0);
+    let q = Point::new(x1, 110.0);
+    let marquee = DocRect::from_points(p, q);
+    let doc = &s.app.session.active().unwrap().doc;
+    let geometry = |outline| vectorcraft_doc::hit::marquee_in_view(doc, marquee, None, false, outline, false);
+    assert!(geometry(false).is_empty(), "CONTROL: Preview clips all ink out of {marquee:?}");
+    assert_eq!(geometry(true), vec![group], "CONTROL: Outline exposes the ink edge inside {marquee:?}");
+    (s.screen(p), s.screen(q))
+}
+
 fn review_597489_marquee_mode_case(split_on: bool, enable_while_held: bool) {
     let (mut s, group) = review_597489_mode_scene(split_on);
     let before = s.document();
     let history = (s.app.session.active().unwrap().history.undo.len(), s.app.session.active().unwrap().history.redo.len());
-    let p = s.screen(Point::new(140.0, 120.0));
-    let q = s.screen(Point::new(180.0, 150.0));
+    let (p, q) = review_597489_marquee_across_ink_edge(&s, group, 140.0, 180.0);
     assert!(s.rect().contains(p) && s.rect().contains(q));
     assert!(p.x < s.point_on_divider().x - 10.0 && q.x > s.point_on_divider().x + 10.0);
     s.press(p, PointerButton::Primary);
@@ -1794,14 +1806,8 @@ fn review_597489_marquee_mode_case(split_on: bool, enable_while_held: bool) {
     if s.app.view().unwrap().split.enabled {
         // A new press wholly in the comparison side must use Outline, proving the
         // real mode-sensitive fixture and retirement of the previous gesture's mode.
-        let p = Point::new(170.0, 120.0);
-        let q = Point::new(190.0, 150.0);
-        let marquee = DocRect::from_points(p, q);
-        let doc = &s.app.session.active().unwrap().doc;
-        let geometry = |outline| vectorcraft_doc::hit::marquee_in_view(doc, marquee, None, false, outline, false);
-        assert!(geometry(false).is_empty(), "CONTROL: the moved clipping path excludes the fixture marquee in Preview");
-        assert_eq!(geometry(true), vec![group], "CONTROL: the plain clipping path admits the fixture marquee in Outline");
-        let (p, q) = (s.screen(p), s.screen(q));
+        let (p, q) = review_597489_marquee_across_ink_edge(&s, group, 170.0, 190.0);
+        assert!(s.rect().contains(p) && s.rect().contains(q));
         assert!(p.x > s.point_on_divider().x + 10.0 && q.x > s.point_on_divider().x + 10.0);
         s.press(p, PointerButton::Primary);
         s.frame(vec![Event::PointerMoved(q)]);
