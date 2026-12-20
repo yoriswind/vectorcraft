@@ -24,7 +24,7 @@ use vectorcraft_doc::live::{
 };
 use vectorcraft_doc::{Document, Node, NodeKind};
 
-use super::{MAX_NEST, Writer, Xy, hide};
+use super::{EnvelopeContents, MAX_NEST, Writer, Xy, hide};
 use crate::import::{DEFORM_PLUGIN, EnvelopeGridPoint as GridPoint, envelope_outline, envelope_upright, warp_number};
 use crate::ps;
 
@@ -178,8 +178,7 @@ fn as_read(m: &GradientMesh) -> Option<(u32, u32, Vec<GridPoint>)> {
 
 /// Does the reader lay out grid `pts` (`rows`×`cols` patches) as it is written?
 fn reads_as_written(rows: usize, cols: usize, pts: &[GridPoint]) -> bool {
-    let points =
-        pts.iter().map(|(p, handles)| MeshPoint { p: *p, color: vectorcraft_color::Color::BLACK, opacity: 1.0, handles: *handles }).collect();
+    let points = pts.iter().map(|(p, handles)| MeshPoint::new(*p, vectorcraft_color::Color::BLACK, 1.0, *handles)).collect();
     let mesh = GradientMesh { rows: rows as u32, cols: cols as u32, points };
     envelope_upright(&mesh).is_some_and(|(r, c, read)| (r as usize, c as usize) == (rows, cols) && read == pts)
 }
@@ -375,7 +374,7 @@ impl Writer<'_> {
         }
         let Some(record) = record(n, content, kind, *fidelity, *editing, options, **frame) else { return false };
         let start = self.body.len();
-        let (state, gs, charges, bound) = (self.state, self.gs, self.charges(), self.bound.len());
+        let (state, gs, charges, bound, assets) = (self.state, self.gs, self.charges(), self.bound.len(), self.asset_order.len());
         let (outlined, texts, warnings) = (self.outlined, self.texts.written(), self.warnings.len());
         self.nest += 1;
         self.hidden += 1;
@@ -428,6 +427,7 @@ impl Writer<'_> {
             let lines = self.body.split_off(start);
             self.give_back(charges, &lines);
             self.bound.truncate(bound);
+            self.assets_back(assets);
             // The stories of the type in the lines taken out go with them.
             self.texts.take_back(texts);
             // The warnings of art written as its art again are that art's.
@@ -445,11 +445,13 @@ impl Writer<'_> {
     /// An envelope's contents, where type may be written as type ([`Self::text`]): `copied` when
     /// they are in its dictionary, where the reader reads a copy of each text object.
     fn contents(&mut self, content: &[Arc<Node>], copied: bool) {
-        let level = self.contents_level.replace((self.hidden, self.nest, copied));
+        let previous = self.contents_level;
+        let level = (self.hidden, self.nest);
         for c in content {
+            self.contents_level = Some(EnvelopeContents { level, copied, member: c.id });
             self.node(c);
         }
-        self.contents_level = level;
+        self.contents_level = previous;
     }
 
     /// An envelope's grid, when it has one, as a gray gradient mesh (`/Mesh X!` … `/End X!`): its

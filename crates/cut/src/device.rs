@@ -1,5 +1,5 @@
 //! The ports a cut job is sent through (the `device` feature, desktop only): a USB cutter of
-//! Graphtec's vendor id, or whose vendor and product ids the machine table lists
+//! Graphtec's vendor id, or whose vendor and product ids the machine table or the GCC module lists
 //! ([`is_usb_cutter`]), a serial port, a raw network socket (port 9100 by default), or a file such
 //! as a printer device. USB goes through nusb on Linux, Android,
 //! macOS and Windows, and through the system's libusb on FreeBSD (`device/libusb.rs`); on other
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // nusb builds for these systems only (crates/cut/Cargo.toml); FreeBSD goes through `libusb`. Every
 // `cfg` on USB code here repeats one of these lists.
@@ -51,7 +51,7 @@ pub const BAUDS: RangeInclusive<u32> = 300..=921_600;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a write, or opening a file or device, may take before it fails.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long connecting to a network address may take.
+/// How long resolving and connecting to a network address may take in total.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The USB transfer size.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows", target_os = "freebsd"))]
@@ -65,9 +65,10 @@ const DISCARD_BYTES: usize = 64 * 1024;
 /// Where a cut job is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
-    /// A USB cutter: the one at `location` (`bus-address`, as [`usb_cutters`] lists it), or the
-    /// first one found.
-    Usb { location: Option<String> },
+    /// A USB cutter: the one at `location` (`bus-address`, as [`usb_cutters`] lists it), or, with no
+    /// location, the one connected cutter that [`default_usb_cutter`] picks for `machine` (a
+    /// [`crate::MACHINES`] id).
+    Usb { location: Option<String>, machine: Option<String> },
     /// A serial port at `baud` bits per second.
     Serial { path: String, baud: u32 },
     /// A raw socket at `host` or `host:port`.
@@ -88,7 +89,7 @@ impl Connection {
     pub fn open(&self) -> io::Result<Box<dyn Port + Send>> {
         match self {
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows", target_os = "freebsd"))]
-            Self::Usb { location } => Ok(Box::new(UsbPort::open(location.as_deref())?)),
+            Self::Usb { location, machine } => Ok(Box::new(UsbPort::open(location.as_deref(), machine.as_deref())?)),
             #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows", target_os = "freebsd")))]
             Self::Usb { .. } => Err(no_usb()),
             Self::Serial { path, baud } => {
@@ -100,13 +101,8 @@ impl Connection {
                 Ok(Box::new(SerialPort { port: Some(port), baud: *baud, busy: Some(busy) }))
             }
             Self::Network { address } => {
-                let addresses = socket_addresses(address)?;
-                // Held until the port is dropped: a second send to the same cutter waits for it.
-                let busy = Connected::claim(&addresses)?;
-                let stream = connect(&addresses)?;
-                stream.set_read_timeout(Some(READ_TIMEOUT))?;
-                stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-                Ok(Box::new(NetworkPort { stream: Some(stream), _busy: busy }))
+                let address = address.clone();
+                Ok(Box::new(open_network(CONNECT_TIMEOUT, move || socket_addresses(&address))?))
             }
             Self::File { path } => {
                 if path.as_os_str().is_empty() {
@@ -283,19 +279,26 @@ impl Drop for InUse {
     }
 }
 
-/// Runs `io` on a thread of its own and waits at most `limit` for it: a file or device that does
-/// not take a job fails the send with [`io::ErrorKind::TimedOut`]. The thread is left to finish on
-/// its own and retains the resources passed to `io` until the system returns.
 fn bounded<T: Send + 'static>(limit: Duration, io: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    wait_for_io(limit, "the file or device did not take the job in time", "writing to the file or device stopped", io)
+}
+
+/// Waits at most `limit`. The worker retains the resources passed to `io` until the OS returns.
+fn wait_for_io<T: Send + 'static>(
+    limit: Duration,
+    timeout: &str,
+    disconnected: &str,
+    io: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let (tell, done) = mpsc::channel();
-    std::thread::Builder::new().name("vectorcraft-cut-file".into()).spawn(move || {
+    std::thread::Builder::new().name("vectorcraft-cut-io".into()).spawn(move || {
         // The send may have stopped waiting, and the receiver with it.
         let _ = tell.send(io());
     })?;
     match done.recv_timeout(limit) {
         Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, "the file or device did not take the job in time")),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("writing to the file or device stopped")),
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, timeout.to_owned())),
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(disconnected.to_owned())),
     }
 }
 
@@ -319,11 +322,31 @@ pub fn socket_addresses(address: &str) -> io::Result<Vec<SocketAddr>> {
     if found.is_empty() { Err(invalid("the network address is not a host or a host:port")) } else { Ok(found) }
 }
 
-/// A connection to the first of `addresses` that takes one, or the last one's error.
-fn connect(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+/// Resolve on a worker that owns no cutter connection. A late DNS result has no side effects.
+fn open_network(limit: Duration, resolve: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static) -> io::Result<NetworkPort> {
+    let deadline = Instant::now() + limit;
+    let addresses = wait_for_io(limit, "resolving the network cutter address timed out", "resolving the network cutter address stopped", resolve)?;
+    let busy = Connected::claim(&addresses)?;
+    let stream = connect(&addresses, || deadline.saturating_duration_since(Instant::now()), TcpStream::connect_timeout)?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    Ok(NetworkPort { stream: Some(stream), _busy: busy })
+}
+
+/// A connection to the first address that takes one, within the deadline shared with the lookup.
+fn connect<T>(
+    addresses: &[SocketAddr],
+    mut remaining: impl FnMut() -> Duration,
+    mut dial: impl FnMut(&SocketAddr, Duration) -> io::Result<T>,
+) -> io::Result<T> {
     let mut last = invalid("the network address is not a host or a host:port");
-    for address in addresses {
-        match TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+    for (index, address) in addresses.iter().enumerate() {
+        // Leave time for alternate addresses when the first address silently drops connections.
+        let timeout = remaining().div_f64((addresses.len() - index) as f64);
+        if timeout.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "connecting to the network cutter timed out"));
+        }
+        match dial(address, timeout) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
         }
@@ -336,11 +359,49 @@ fn bracketed(host: &str) -> String {
 }
 
 /// Whether a USB device of `vendor` and `product` is listed as a cutter: any device of
-/// [`USB_VENDOR`], or the vendor and product ids of a machine in [`crate::MACHINES`]. The CAMEO 5
-/// Alpha line and Roland DG have vendor ids of their own, which those makers' printers and other
-/// devices also carry, so a device of those vendors counts only when its product id is listed.
+/// [`USB_VENDOR`], the vendor and product ids of a machine in [`crate::MACHINES`], or the ids
+/// [`crate::gcc::is_usb_cutter`] takes as a GCC cutter's. The CAMEO 5 Alpha line, Roland DG and GCC
+/// have vendor ids of their own, which those makers' printers and other devices also carry, so a
+/// device of those vendors counts only when its product id is listed.
 pub fn is_usb_cutter(vendor: u16, product: u16) -> bool {
-    vendor == USB_VENDOR || crate::MACHINES.iter().any(|m| m.usb == Some((vendor, product)))
+    vendor == USB_VENDOR || crate::MACHINES.iter().any(|m| m.usb == Some((vendor, product))) || crate::gcc::is_usb_cutter(vendor, product)
+}
+
+/// How an error asks for the cutter to be chosen by its location.
+const CHOOSE_THE_CUTTER: &str = "choose the cutter to send to (reopen Cut to list a cutter connected since it opened)";
+
+/// The cutter a USB send with no location goes to, of `cutters` (the vendor id, product id and
+/// device of each connected cutter): for `machine` (a [`crate::MACHINES`] id) the cutter with the
+/// machine's USB ids, and with no machine any cutter. An error when `machine` is not in the table,
+/// when the table gives it no USB ids (a Graphtec CE or FC, a GCC or a generic cutter), or when no
+/// cutter, or more than one, matches, so that the cutter is chosen by its location instead.
+pub fn default_usb_cutter<T>(machine: Option<&str>, cutters: impl IntoIterator<Item = (u16, u16, T)>) -> io::Result<T> {
+    let machine = match machine {
+        Some(id) => Some(crate::machine(id).ok_or_else(|| invalid(&format!("unknown machine {id:?}")))?),
+        None => None,
+    };
+    let mut connected = false;
+    let mut matching = Vec::new();
+    for (vendor, product, device) in cutters {
+        connected = true;
+        if machine.is_none_or(|m| m.usb == Some((vendor, product))) {
+            matching.push(device);
+        }
+    }
+    if !connected {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no cutter is connected by USB"));
+    }
+    if let Some(m) = machine.filter(|m| m.usb.is_none()) {
+        return Err(invalid(&format!("the machine list gives no USB ids for the {}: {CHOOSE_THE_CUTTER}", m.name)));
+    }
+    let name = machine.map_or_else(|| "the job".to_string(), |m| format!("the {}", m.name));
+    let count = matching.len();
+    let mut matching = matching.into_iter();
+    match (matching.next(), count) {
+        (Some(one), 1) => Ok(one),
+        (None, _) => Err(io::Error::new(io::ErrorKind::NotFound, format!("no cutter connected by USB matches {name}: {CHOOSE_THE_CUTTER}"))),
+        _ => Err(invalid(&format!("{count} cutters connected by USB match {name}: {CHOOSE_THE_CUTTER}"))),
+    }
 }
 
 /// The error for a USB connection on a system this build has no USB support for.
@@ -398,7 +459,7 @@ pub fn usb_cutters() -> io::Result<Vec<Found>> {
         .map(|d| {
             let location = location(&d);
             let product = usb_name(d.vendor_id(), d.product_id(), d.product_string());
-            Found { name: format!("{product} (USB {location})"), connection: Connection::Usb { location: Some(location) } }
+            Found { name: format!("{product} (USB {location})"), connection: Connection::Usb { location: Some(location), machine: None } }
         })
         .collect())
 }
@@ -434,13 +495,15 @@ struct UsbPort {
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows"))]
 impl UsbPort {
-    fn open(at: Option<&str>) -> io::Result<Self> {
-        let info = nusb::list_devices()
-            .wait()
-            .map_err(io::Error::from)?
-            .filter(|d| is_usb_cutter(d.vendor_id(), d.product_id()))
-            .find(|d| at.is_none_or(|l| location(d) == l))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no cutter is connected by USB"))?;
+    fn open(at: Option<&str>, machine: Option<&str>) -> io::Result<Self> {
+        let mut cutters = nusb::list_devices().wait().map_err(io::Error::from)?.filter(|d| is_usb_cutter(d.vendor_id(), d.product_id()));
+        let info = match at {
+            Some(at) => {
+                cutters.find(|d| location(d) == at).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no cutter is connected by USB"))?
+            }
+            // The device that matched is the one opened: two devices can share a location string.
+            None => default_usb_cutter(machine, cutters.map(|d| (d.vendor_id(), d.product_id(), d)))?,
+        };
         let device = info.open().wait().map_err(io::Error::from)?;
         // The system may have bound a printer driver to the interface.
         let interface = device.detach_and_claim_interface(0).wait().map_err(io::Error::from)?;

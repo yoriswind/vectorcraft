@@ -33,6 +33,20 @@ fn a_usb_device_of_a_machine_vendor_with_an_unlisted_product_is_not_a_cutter() {
     }
 }
 
+#[test]
+fn a_usb_device_with_gccs_ids_is_taken_as_a_cutter() {
+    // Both ends of both of GCC's product ranges, which the machine table gives no USB ids for.
+    for range in crate::gcc::USB_PRODUCTS {
+        for product in [*range.start(), *range.end()] {
+            assert!(is_usb_cutter(crate::gcc::USB_VENDOR, product), "{product:04x}");
+        }
+    }
+    // GCC's vendor id alone does not make a device a cutter.
+    assert!(!is_usb_cutter(crate::gcc::USB_VENDOR, 0x8001));
+    assert!(!is_usb_cutter(crate::gcc::USB_VENDOR, 0x8060));
+    assert!(!is_usb_cutter(crate::gcc::USB_VENDOR, 0x0001));
+}
+
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "windows", target_os = "freebsd"))]
 fn endpoint(address: u8, bulk: bool, out: bool) -> UsbEndpoint {
     UsbEndpoint { address, bulk, out }
@@ -91,6 +105,52 @@ fn a_roland_usb_cutter_is_found_and_named_from_the_machine_table() {
     assert_eq!(usb_name(0x0b75, 0x0001, None), "0b75:0001");
 }
 
+/// A Silhouette CAMEO 4 and a Roland GX-24, both connected, the Silhouette found first.
+fn silhouette_and_roland() -> [(u16, u16, String); 2] {
+    [(0x0b4d, 0x1137, "1-4".to_string()), (0x0b75, 0x017d, "1-7".to_string())]
+}
+
+#[test]
+fn a_usb_send_with_no_cutter_chosen_goes_to_the_cutter_of_the_machine() {
+    assert_eq!(crate::machine("silhouette-cameo-4").and_then(|m| m.usb), Some((0x0b4d, 0x1137)));
+    assert_eq!(crate::machine("roland-gx-24").and_then(|m| m.usb), Some((0x0b75, 0x017d)));
+    // The Roland is found second, yet a Roland job goes to it, and a Silhouette job to the Silhouette.
+    assert_eq!(default_usb_cutter(Some("roland-gx-24"), silhouette_and_roland()).unwrap(), "1-7");
+    assert_eq!(default_usb_cutter(Some("silhouette-cameo-4"), silhouette_and_roland()).unwrap(), "1-4");
+    // A job for a machine with USB ids goes to the cutter with those ids only.
+    let e = default_usb_cutter(Some("roland-gx-640"), silhouette_and_roland()).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        e.to_string(),
+        "no cutter connected by USB matches the Roland GX-640: choose the cutter to send to (reopen Cut to list a cutter connected since it opened)"
+    );
+}
+
+#[test]
+fn a_usb_send_with_no_cutter_chosen_asks_for_it_when_the_machine_has_no_usb_ids() {
+    // An unlisted Graphtec device does not show which model it is, so a CE job is not sent to it.
+    let unlisted = [(0x0b4d, 0x2001, "1-4".to_string())];
+    assert!(crate::MACHINES.iter().all(|m| m.usb != Some((0x0b4d, 0x2001))), "the Graphtec ids must be unlisted");
+    for id in ["graphtec-ce6000-60", "gcc-expert-ii-24", "generic-hpgl"] {
+        let e = default_usb_cutter(Some(id), unlisted.clone()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{id}");
+        assert!(e.to_string().starts_with("the machine list gives no USB ids for the "), "{id}: {e}");
+    }
+}
+
+#[test]
+fn a_usb_send_with_no_cutter_chosen_asks_for_it_when_several_match() {
+    let e = default_usb_cutter(None, silhouette_and_roland()).unwrap_err();
+    assert!(e.to_string().starts_with("2 cutters connected by USB match the job: choose the cutter to send to"), "{e}");
+    let two = [(0x0b75, 0x017d, "1-2".to_string()), (0x0b75, 0x017d, "1-3".to_string())];
+    let e = default_usb_cutter(Some("roland-gx-24"), two.clone()).unwrap_err();
+    assert!(e.to_string().starts_with("2 cutters connected by USB match the Roland GX-24: choose the cutter to send to"), "{e}");
+    assert_eq!(default_usb_cutter(None, two[..1].to_vec()).unwrap(), "1-2");
+    let no_cutters: [(u16, u16, String); 0] = [];
+    assert_eq!(default_usb_cutter(Some("roland-gx-24"), no_cutters).unwrap_err().to_string(), "no cutter is connected by USB");
+    assert_eq!(default_usb_cutter(Some("no-such-machine"), two).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+}
+
 #[test]
 fn a_serial_port_has_time_to_send_a_whole_piece_at_its_speed() {
     // 1,000 bytes at 300 bits per second, 8N1, take 33.3 s on the line.
@@ -107,8 +167,9 @@ fn connecting_tries_each_address_in_turn() {
     let nobody = refused.local_addr().unwrap();
     drop(refused);
     // The first address takes no connection; the second does.
-    assert!(connect(&[nobody, listener.local_addr().unwrap()]).is_ok());
-    assert!(connect(&[nobody]).is_err());
+    let live = listener.local_addr().unwrap();
+    assert!(open_network(CONNECT_TIMEOUT, move || Ok(vec![nobody, live])).is_ok());
+    assert!(open_network(CONNECT_TIMEOUT, move || Ok(vec![nobody])).is_err());
 }
 
 #[test]
@@ -189,6 +250,51 @@ fn a_file_stays_taken_while_its_port_or_a_timed_out_write_holds_it() {
     end.recv().unwrap();
     assert_eq!(open(), Ok(()));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn opening_a_network_cutter_times_out_during_address_resolution() {
+    let (release, held) = mpsc::channel::<()>();
+    let result = open_network(Duration::from_millis(10), move || {
+        // A lookup that cannot finish within the connection budget. The fallback prevents a
+        // broken deadline from hanging the test.
+        let _ = held.recv_timeout(Duration::from_secs(2));
+        Err(io::Error::other("lookup returned after the deadline"))
+    });
+    drop(release);
+    assert_eq!(result.map(drop).unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn opening_a_network_cutter_gives_later_addresses_time_to_connect() {
+    let addresses = [one("127.0.0.1:4000"), one("[::1]:4000")];
+    let mut attempts = Vec::new();
+    let remaining = Duration::from_secs(3);
+    let mut budgets = [CONNECT_TIMEOUT, remaining].into_iter();
+    let connection = connect(
+        &addresses,
+        || budgets.next().unwrap(),
+        |address, timeout| {
+            attempts.push((*address, timeout));
+            if *address == addresses[0] { Err(io::ErrorKind::TimedOut.into()) } else { Ok(*address) }
+        },
+    );
+    assert_eq!(connection.unwrap(), addresses[1]);
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0], (addresses[0], CONNECT_TIMEOUT / 2));
+    assert_eq!(attempts[1], (addresses[1], remaining));
+}
+
+#[test]
+fn opening_a_network_cutter_does_not_dial_after_the_deadline() {
+    let error = connect(
+        &[one("127.0.0.1:4000")],
+        || Duration::ZERO,
+        |_, _| -> io::Result<()> {
+            panic!("a TCP attempt would run after the full connection budget was spent");
+        },
+    );
+    assert_eq!(error.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
 
 #[test]

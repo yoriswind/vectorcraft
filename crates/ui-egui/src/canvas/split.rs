@@ -272,9 +272,14 @@ pub(super) fn input_view(app: &VectorcraftApp, ctx: &egui::Context, pass: &craft
 }
 pub(super) fn end_pass(ctx: &egui::Context, pass: &craft::ui::canvas::ToolPass) {
     if matches!(pass.press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
-        ctx.data_mut(|d| d.remove::<HeldMode>(held_id()));
+        clear_press(ctx);
     }
 }
+
+pub(super) fn clear_press(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<HeldMode>(held_id()));
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct ModeContext {
     doc: u64,
