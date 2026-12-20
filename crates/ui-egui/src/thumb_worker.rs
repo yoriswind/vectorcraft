@@ -18,19 +18,19 @@ use vectorcraft_render::{Rendered, Renderer};
 pub const SETTLE_SECS: f64 = 0.1;
 
 /// A render a panel asks for: run on the worker's own [`Renderer`].
-pub type JobFn = Box<dyn FnOnce(&mut Renderer) -> Option<Rendered> + Send>;
+pub type JobFn<Pixels = Vec<u8>> = Box<dyn FnOnce(&mut Renderer) -> Option<Rendered<Pixels>> + Send>;
 
 /// A finished job: the key it was submitted with, its image and how long it took.
-pub struct Done<K> {
+pub struct Done<K, Pixels = Vec<u8>> {
     pub key: K,
-    pub img: Option<Rendered>,
+    pub img: Option<Rendered<Pixels>>,
     pub ms: f64,
 }
 
-struct Job<S, K> {
+struct Job<S, K, Pixels> {
     slot: S,
     key: K,
-    run: JobFn,
+    run: JobFn<Pixels>,
 }
 
 /// Which slots' jobs [`ThumbWorker::discard`] or [`ThumbWorker::forget`] drops.
@@ -40,21 +40,21 @@ type SlotTest<S> = Box<dyn Fn(&S) -> bool + Send>;
 type Forgotten<S> = Arc<Mutex<Vec<SlotTest<S>>>>;
 
 /// What a panel sends its worker: a job, or the slots whose jobs not started yet are dropped.
-enum Msg<S, K> {
-    Job(Job<S, K>),
+enum Msg<S, K, Pixels> {
+    Job(Job<S, K, Pixels>),
     Discard(SlotTest<S>),
 }
 
 /// A render thread for one panel's thumbnails. Jobs go in by slot (the Navigator has one, the
 /// Layers panel one per row): a job not started yet is replaced by a newer one for its slot, so
 /// only the latest image of anything is drawn.
-pub struct ThumbWorker<S, K> {
-    tx: Sender<Msg<S, K>>,
-    rx: Receiver<Done<K>>,
+pub struct ThumbWorker<S, K, Pixels = Vec<u8>> {
+    tx: Sender<Msg<S, K, Pixels>>,
+    rx: Receiver<Done<K, Pixels>>,
     forgotten: Forgotten<S>,
 }
 
-impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
+impl<S: PartialEq + Send + 'static, K: Send + 'static, Pixels: Send + 'static> ThumbWorker<S, K, Pixels> {
     /// Spawn the worker thread, `None` where rendering stays on the UI thread: on wasm, in unit
     /// tests (they look at the panel right after the frame that asks), with
     /// `VECTORCRAFT_SYNC_RENDER` set, or if the thread can't start.
@@ -67,8 +67,8 @@ impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
 
     /// Spawn the thread.
     pub(crate) fn start(ctx: &egui::Context, name: &str) -> Option<Self> {
-        let (tx, jobs) = channel::<Msg<S, K>>();
-        let (done_tx, rx) = channel::<Done<K>>();
+        let (tx, jobs) = channel::<Msg<S, K, Pixels>>();
+        let (done_tx, rx) = channel::<Done<K, Pixels>>();
         let forgotten: Forgotten<S> = Arc::default();
         let gone = forgotten.clone();
         let ctx = ctx.clone();
@@ -76,8 +76,8 @@ impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
             .name(format!("vectorcraft-{name}"))
             .spawn(move || {
                 let mut r = Renderer::new();
-                let mut queue: VecDeque<Job<S, K>> = VecDeque::new();
-                let add = |queue: &mut VecDeque<Job<S, K>>, msg: Msg<S, K>| match msg {
+                let mut queue: VecDeque<Job<S, K, Pixels>> = VecDeque::new();
+                let add = |queue: &mut VecDeque<Job<S, K, Pixels>>, msg: Msg<S, K, Pixels>| match msg {
                     Msg::Job(job) => match queue.iter_mut().find(|j| j.slot == job.slot) {
                         Some(old) => *old = job,
                         None => queue.push_back(job),
@@ -140,7 +140,7 @@ impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
     /// Queue `run` for `slot` (replacing a job for the slot that hasn't started). False when the
     /// thread is gone: the caller renders on the UI thread from now on.
     #[must_use]
-    pub fn submit(&self, slot: S, key: K, run: JobFn) -> bool {
+    pub fn submit(&self, slot: S, key: K, run: JobFn<Pixels>) -> bool {
         self.tx.send(Msg::Job(Job { slot, key, run })).is_ok()
     }
 
@@ -163,7 +163,7 @@ impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
 
     /// The jobs finished since the last call, oldest first; None when the thread is gone (the
     /// jobs it had will never finish).
-    pub fn poll(&self) -> Option<Vec<Done<K>>> {
+    pub fn poll(&self) -> Option<Vec<Done<K, Pixels>>> {
         let mut done = vec![];
         loop {
             match self.rx.try_recv() {
@@ -176,7 +176,7 @@ impl<S: PartialEq + Send + 'static, K: Send + 'static> ThumbWorker<S, K> {
 
     /// The next finished job, waiting for it; None when the thread is gone.
     #[cfg(test)]
-    pub(crate) fn wait(&self) -> Option<Done<K>> {
+    pub(crate) fn wait(&self) -> Option<Done<K, Pixels>> {
         self.rx.recv().ok()
     }
 }

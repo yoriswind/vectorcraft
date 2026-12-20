@@ -91,7 +91,7 @@ struct Batch {
     epoch: u64,
     sequence: u64,
     request: Request,
-    images: [Option<Rendered>; 2],
+    images: [Option<Rendered<Vec<u32>>>; 2],
     ms: f64,
 }
 
@@ -99,7 +99,7 @@ struct Batch {
 /// absent: callers submit the same keys/options when only its position or orientation changes.
 #[derive(Default)]
 pub(crate) struct SplitCache {
-    worker: Option<ThumbWorker<u8, CompletionKey>>,
+    worker: Option<ThumbWorker<u8, CompletionKey, Vec<u32>>>,
     started: bool,
     renderer: Option<Renderer>,
     context: Option<Identity>,
@@ -226,7 +226,7 @@ impl SplitCache {
 
     // False is a current-batch render failure. Old epochs, duplicate sides and invalid keys are
     // ignored; they must not turn an unrelated current request into a synchronous fallback.
-    fn accept(&mut self, done: Done<CompletionKey>) -> bool {
+    fn accept(&mut self, done: Done<CompletionKey, Vec<u32>>) -> bool {
         let Some(batch) = self.pending.as_mut() else { return true };
         if done.key.epoch != self.epoch || done.key.epoch != batch.epoch || done.key.sequence != batch.sequence {
             return true;
@@ -305,7 +305,7 @@ impl SplitCache {
             .max_by(f64::total_cmp)
     }
 
-    fn publish(&mut self, ctx: &egui::Context, request: Request, images: [Rendered; 2], ms: f64, sequence: u64) {
+    fn publish(&mut self, ctx: &egui::Context, request: Request, images: [Rendered<Vec<u32>>; 2], ms: f64, sequence: u64) {
         if sequence <= self.shown_sequence || !self.context.as_ref().is_some_and(|current| current.same_context(&request.identity)) {
             return;
         }
@@ -350,7 +350,7 @@ impl SplitCache {
         self.worker.is_some()
     }
 
-    fn completions(&self) -> Option<Vec<Done<CompletionKey>>> {
+    fn completions(&self) -> Option<Vec<Done<CompletionKey, Vec<u32>>>> {
         #[cfg(test)]
         if let Some(controlled) = &self.controlled {
             return controlled.poll();
@@ -358,7 +358,7 @@ impl SplitCache {
         self.worker.as_ref().map_or_else(|| Some(vec![]), ThumbWorker::poll)
     }
 
-    fn submit(&self, slot: u8, key: CompletionKey, run: JobFn) -> bool {
+    fn submit(&self, slot: u8, key: CompletionKey, run: JobFn<Vec<u32>>) -> bool {
         #[cfg(test)]
         if let Some(controlled) = &self.controlled {
             return controlled.submit(slot, key, run);
@@ -375,7 +375,7 @@ impl SplitCache {
     }
 }
 
-fn render(renderer: &mut Renderer, job: &Job) -> Rendered {
+fn render(renderer: &mut Renderer, job: &Job) -> Rendered<Vec<u32>> {
     job.scope.clone().run(|| job.effects.view(|| super::render_job(renderer, &mut None, job))).img
 }
 

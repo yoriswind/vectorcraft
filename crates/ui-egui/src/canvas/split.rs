@@ -15,6 +15,7 @@ use craft::ui::docking::{Splitter, divider};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::{env::Env, pointer};
 use craft::ui::style::{ComponentStyle, StyleCx};
+use craft_geom::Point;
 use egui::{Pos2, Ui};
 use vectorcraft_engine::ViewInfo;
 
@@ -249,7 +250,7 @@ pub(super) fn view_at(app: &VectorcraftApp, ctx: &egui::Context, at: Option<Pos2
     }
     view
 }
-pub(super) fn view_doc(app: &VectorcraftApp, at: vectorcraft_geom::Point) -> ViewInfo {
+pub(super) fn view_doc(app: &VectorcraftApp, at: Point) -> ViewInfo {
     let Some(ctx) = app.ui_ctx.as_ref() else { return app.view_info() };
     view_at(app, ctx, app.canvas_view().map(|view| view.to_screen(at)))
 }
@@ -381,7 +382,7 @@ fn job(app: &mut VectorcraftApp, ui: &Ui, drawn: &CanvasView, mode: Option<Split
     let pixel_mode = mode.map_or(app.ui.view.pixel_preview, |m| m == SplitMode::PixelPreview);
     let pixel = (pixel_mode && drawn.zoom * f64::from(device_ppp) > 1.0).then(|| raster::pixel_region(drawn, max_side)).flatten();
     let smooth = pixel.is_none() || app.session.prefs.anti_aliased_bitmaps;
-    let plugins = raster::plugin_key(&mut app.canvas.plugin_keys, &app.session, st);
+    let plugins = (raster::plugin_key(&mut app.canvas.plugin_keys, &app.session, st), raster::font_key(&mut app.canvas.font_keys, &app.session, st));
     let placed = raster::placed_key(&mut app.canvas.placed_keys, &app.session, st);
     let mut key = raster::cache_key(app, ui.ctx(), st, t.tokens.tokens(), drawn, (w, h, ppp), (pixel, smooth, plugins, placed));
     if let Some(mode) = mode {

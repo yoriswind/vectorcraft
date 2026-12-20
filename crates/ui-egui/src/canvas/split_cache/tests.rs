@@ -9,7 +9,7 @@ use super::*;
 
 pub(super) struct Controlled {
     tx: Sender<Command>,
-    rx: Receiver<Done<CompletionKey>>,
+    rx: Receiver<Done<CompletionKey, Vec<u32>>>,
 }
 
 enum Command {
@@ -20,16 +20,16 @@ enum Command {
 struct Submission {
     slot: u8,
     key: CompletionKey,
-    run: JobFn,
+    run: JobFn<Vec<u32>>,
 }
 
 struct Probe {
     rx: Receiver<Command>,
-    tx: Sender<Done<CompletionKey>>,
+    tx: Sender<Done<CompletionKey, Vec<u32>>>,
 }
 
 impl Controlled {
-    pub(super) fn submit(&self, slot: u8, key: CompletionKey, run: JobFn) -> bool {
+    pub(super) fn submit(&self, slot: u8, key: CompletionKey, run: JobFn<Vec<u32>>) -> bool {
         self.tx.send(Command::Submit(Submission { slot, key, run })).is_ok()
     }
 
@@ -37,7 +37,7 @@ impl Controlled {
         self.tx.send(Command::Discard).is_ok()
     }
 
-    pub(super) fn poll(&self) -> Option<Vec<Done<CompletionKey>>> {
+    pub(super) fn poll(&self) -> Option<Vec<Done<CompletionKey, Vec<u32>>>> {
         let mut done = vec![];
         loop {
             match self.rx.try_recv() {
@@ -110,8 +110,8 @@ fn jobs(revision: u64) -> [Job; 2] {
     })
 }
 
-fn image(red: u8) -> Rendered {
-    Rendered { width: 8, height: 8, pixels: [red, 0, 0, 255].repeat(64) }
+fn image(red: u8) -> Rendered<Vec<u32>> {
+    Rendered { width: 8, height: 8, pixels: vec![u32::from_ne_bytes([red, 0, 0, 255]); 64] }
 }
 
 fn uploaded_colors(ctx: &egui::Context, pair: &Pair) -> [u8; 2] {

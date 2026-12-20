@@ -965,7 +965,7 @@ pub(super) fn sample_color(app: &mut VectorcraftApp, ui: &Ui, view: &CanvasView,
     } else {
         // Pixel Preview magnifies artwork texels but draws the paper separately in screen space.
         let paper_at = if pixel.is_some() { at } else { matrix.inverse() * Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5) };
-        sample_paper(&artwork_backdrop(app, st), view, paper_at).unwrap_or_else(|| {
+        sample_paper(&artwork_backdrop(app, st, vectorcraft_render::proof::overprint_preview_on()), view, paper_at).unwrap_or_else(|| {
             let c = super::artboards::pasteboard_color(app, st, false)
                 .fill()
                 .map_or_else(|| StyleCx::of_env(ui.ctx(), &env).color(env.tokens.color.surface.canvas).egui(), |c| c.0);
@@ -1315,10 +1315,10 @@ pub(super) fn backdrop_mode(
     if outline || app.display_profile.transform(app.session.prefs.monitor_profile_display).is_none() {
         return None;
     }
-    Some(std::sync::Arc::new(artwork_backdrop(app, st)))
+    Some(std::sync::Arc::new(artwork_backdrop(app, st, overprint)))
 }
 
-fn artwork_backdrop(app: &VectorcraftApp, st: &vectorcraft_engine::DocState) -> crate::display_profile::Backdrop {
+fn artwork_backdrop(app: &VectorcraftApp, st: &vectorcraft_engine::DocState, overprint: bool) -> crate::display_profile::Backdrop {
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
     let setup = &st.doc.setup;
     let paper = paper_color(setup);
